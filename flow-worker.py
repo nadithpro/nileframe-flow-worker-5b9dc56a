@@ -2738,16 +2738,24 @@ class Worker:
                 host = checked_url(address).hostname
                 try: page = public_html(address, allowed_hosts={host}, timeout=15)
                 except Exception:
-                    if not source_url_reference_code(address): raise
+                    if not source_url_reference_code(address) and not target: raise
                     page = ''
                 resolution = reference_from_source_record(address, str(page))
-                if resolution['status'] != 'verified':
+                if resolution['status']=='unavailable' and target and task.get('metadataVersion',0)>0:
+                    # Old download links can expire or have no catalogue ID.
+                    # Continue this same claim only with fresh distributor proof.
+                    # Explicit conflicts and first-time guesses never take this path.
+                    target=_release_target(task['referenceCode'],target)
+                    scope=['release-cohort']
+                    repair=True
+                elif resolution['status'] != 'verified':
                     raise ValueError('The source page did not expose one explicit release identifier.')
-                reply = self.api('/metadata/' + task['id'] + '/reference', {
-                    'claimToken': task['claimToken'], 'sourceUrl': address,
-                    'referenceCode': resolution['referenceCode'], 'expectedReferenceCode': task.get('referenceCode', ''),
-                    'expectedVersion': task['metadataVersion'], 'evidence': resolution['identifiers'][resolution['referenceCode']]})
-                task['referenceCode'] = reply['referenceCode']
+                else:
+                    reply = self.api('/metadata/' + task['id'] + '/reference', {
+                        'claimToken': task['claimToken'], 'sourceUrl': address,
+                        'referenceCode': resolution['referenceCode'], 'expectedReferenceCode': task.get('referenceCode', ''),
+                        'expectedVersion': task['metadataVersion'], 'evidence': resolution['identifiers'][resolution['referenceCode']]})
+                    task['referenceCode'] = reply['referenceCode']
             except Exception as error:
                 if isinstance(error, RemoteError) and error.status == 409:
                     try:
@@ -2755,7 +2763,7 @@ class Worker:
                     except RemoteError as changed:
                         if changed.status != 409: raise
                     return
-                self.api('/metadata/' + task['id'] + '/result', {'claimToken': task['claimToken'], 'candidates': [], 'errors': [{'provider': 'source-identifier', 'error': 'The source identifier could not be verified. Review its source record before matching metadata.'}]})
+                self.api('/metadata/' + task['id'] + '/result', {'claimToken': task['claimToken'], 'candidates': [], 'errors': [{'provider': 'source-identifier', 'error': 'No unambiguous release identity could be established. Check the source and reference code.'}]})
                 return
         candidates, errors = ([] if scope==['avdanyu'] or repair else metadata_text_candidates(task['referenceCode'],task.get('textHints',[]))), []
         overall_deadline = _metadata_deadline.get()
