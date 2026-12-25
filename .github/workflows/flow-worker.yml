@@ -1,0 +1,69 @@
+name: Nileframe Flow worker
+run-name: Flow ${{ inputs.dispatch_id || github.run_id }} slot ${{ inputs.slot || '1' }}
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: Durable Flow dispatch ID
+        required: true
+        type: string
+      purpose:
+        description: Work queue served by this runner
+        required: true
+        default: transfer
+        type: choice
+        options:
+          - transfer
+          - browse
+      slot:
+        description: Durable account runner slot
+        required: true
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+  schedule:
+    - cron: '*/15 * * * *'
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: flow-worker-slot-${{ inputs.slot || '1' }}
+  cancel-in-progress: false
+jobs:
+  worker:
+    if: ${{ true && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && contains(fromJSON('["1","2","3","4"]'), inputs.slot))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      FLOW_URL: "https://nileframe-flow.nadith.pro"
+      FLOW_ACCOUNT_ID: "27614c32-fc57-4fe3-873d-7bcae5470309"
+      FLOW_MAX_SECONDS: '21000'
+      FLOW_WORKER_PURPOSE: ${{ inputs.purpose || 'transfer' }}
+      FLOW_BROWSE_IDLE_SECONDS: '3600'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check for due work
+        id: probe
+        run: python flow-worker.py --probe
+      - name: Install worker runtime
+        # The probe uses only Python's standard library and OIDC. Idle runs
+        # exit before installing the downloader and its large dependencies.
+        if: steps.probe.outputs.has_work == 'true'
+        run: |
+          if [ "$FLOW_WORKER_PURPOSE" != "browse" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          python -m pip install 'uav-downloader @ git+https://github.com/Alos21750/UAV-Downloader.git@8d3fdda8da310d0dc597991a0bb6b93961d2f7c7'
+      - name: Run finite worker
+        if: steps.probe.outputs.has_work == 'true'
+        run: python flow-worker.py > /dev/null
